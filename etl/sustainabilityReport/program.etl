@@ -1,0 +1,130 @@
+rule CircularEconomy2Report
+  transform ce : Source!CircularEconomy
+  to r  : Target!Report {
+
+  r.name = ce.name;
+    
+  r.generatedOn = 'Sun Nov 09 12:55:00 CET 2025'; //It says currentDate in the pdf 
+  //but I couldn't find how to get it, I'm not sure if we should set it as static?
+
+  r.version = 'v1.0';
+
+  var allShipments = Source!Shipment.allInstances();
+  r.totalCO2 = allShipments.collect(sh | sh.co2Emission).sum();
+
+  for (f in ce.facilities) {
+  var fr = f.equivalent();
+  if (fr <> null) {
+    r.facilities.add(fr);
+  }
+  }
+
+for (p in ce.products) {
+    var ps = p.equivalent();
+    if (ps <> null) {
+      r.products.add(ps);
+    }
+  }
+}
+
+rule Facility2FacilityReport
+  transform f : Source!Facility
+  to fr : Target!FacilityReport {
+
+  var idx = Source!Facility.allInstances().indexOf(f) + 1;
+  fr.facilityReportId = 'FR_' + idx;
+
+  fr.facilityName = f.name + ' (' + f.type.toString() + ')';
+
+  var processes = Source!CircularProcess.allInstances()
+    .select(p | p.facility == f);
+
+  var shipments = processes
+    .collect(p | p.shipment)
+    .select(sh | sh <> null);
+
+  fr.energySavedKWh = processes.collect(p | p.energySavedKWh).sum();
+  fr.waterSavedL    = processes.collect(p | p.waterSavedL).sum();
+  fr.co2            = shipments.collect(sh | sh.co2Emission).sum();
+
+  fr.shipmentsTotal        = shipments.size();
+  fr.shipmentsDelivered    = shipments.select(sh | sh.delivered).size();
+  fr.shipmentsNotDelivered = fr.shipmentsTotal - fr.shipmentsDelivered;
+
+ for (g in f.goals) {
+    var gr = g.equivalent();   
+    fr.goals.add(gr);
+  }
+}
+// goals seem to be missing for facilities 1 and 2. I couldn't find the reason.
+rule SustainabilityGoal2GoalResult 
+  transform g  : Source!SustainabilityGoal
+  to gr : Target!GoalResult {
+
+  gr.goalName   = g.name;
+  gr.standard   = g.standard;
+  gr.comparator = g.comparator.toString();
+
+  var facility = Source!Facility.allInstances()
+    .selectOne(f | f.goals.includes(g));
+
+  var processes = Source!CircularProcess.allInstances().select(p | p.facility == facility);
+
+  var shipments = processes
+    .collect(p | p.shipment)
+    .select(sh | sh <> null);
+
+  var totalEnergy = processes.collect(p | p.energySavedKWh).sum();
+  var totalWater  = processes.collect(p | p.waterSavedL).sum();
+  var totalCO2    = shipments.collect(sh | sh.co2Emission).sum();
+
+  var actual = g.computeActual(totalEnergy, totalWater, totalCO2);
+  gr.actual      = actual;
+
+  gr.isCompliant = g.checkCompliance(actual);
+
+}
+
+
+rule Product2ProductSummary
+  transform p  : Source!Product
+  to ps : Target!ProductSummary {
+
+  var idx = Source!Product.allInstances().indexOf(p) + 1;
+  ps.productSummaryId = 'PS_' + idx;
+
+  ps.serialNumber = p.serialNumber;
+
+  ps.price = p.price.toString() + ' EUR';
+
+  ps.componentCount          = p.components.size();
+  ps.recycledComponentCount  = p.components.select(c | c.recycled).size();
+}
+
+operation Source!SustainabilityGoal computeActual(
+  energy : Real,
+  water  : Real,
+  co2    : Real
+) : Real {
+
+  var nameLower = self.name.toLowerCase();
+
+  if (nameLower.contains('energy')) {
+    return energy;
+  }
+  else if (nameLower.contains('water')) {
+    return water;
+  }
+  else {
+    return co2;
+  }
+}
+
+operation Source!SustainabilityGoal checkCompliance(actual : Real) : Boolean {
+  if (self.comparator == Source!Comparator#MIN) {
+    return actual >= self.standard;
+  }
+  else {
+    return actual <= self.standard;
+  }
+}

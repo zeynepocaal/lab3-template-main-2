@@ -1,0 +1,134 @@
+rule CircularEconomy2TraceDocument
+  transform ce : Source!CircularEconomy
+  to td : Target!TraceDocument,
+     s  : Target!Summary {
+
+  td.name = ce.name + '_FlowTrace';
+
+  td.summary = s;
+
+  s.repairCount = Source!RepairProcess.allInstances().size();
+  s.refurbishCount = Source!RefurbishProcess.allInstances().size();
+  s.recycleCount = Source!RecycleProcess.allInstances().size();
+
+  for (r in Source!Return.allInstances()) {
+    td.flowRecords.add(r.equivalent());
+  }
+}
+
+rule Return2FlowRecord
+  transform r : Source!Return
+  to fr : Target!FlowRecord {
+
+  var order     = r.order;
+  var product   = order.product;
+  var retailer  = product.retailer;
+  var facility  = r.circularProcess.facility;
+
+  var consumer = Source!Consumer.allInstances()
+    .selectOne(c | c.returns.includes(r));
+
+  var manufacturer = Source!Manufacturer.allInstances()
+    .selectOne(m | m.components.exists(comp | product.components.includes(comp)));
+
+  fr.id = r.id + '_' + consumer.name + '_' + product.serialNumber;
+
+  if (r.reason != null) {
+  fr.reason = 'Reason: ' + r.reason;
+}
+else {
+  fr.reason = 'Reason not provided.';
+}
+
+  fr.process = r.circularProcess.equivalent();
+
+  if (consumer != null) {
+    fr.participants.add(createParticipant(consumer.name, 'Consumer'));
+  }
+
+  fr.participants.add(createParticipant(retailer.name, 'Retailer'));
+
+  if (manufacturer != null) {
+    fr.participants.add(createParticipant(manufacturer.name, 'Manufacturer'));
+  }
+
+  fr.participants.add(createParticipant(facility.name, 'Facility'));
+}
+
+@abstract
+rule CircularProcess2ProcessTrace
+  transform p : Source!CircularProcess
+  to pt : Target!ProcessTrace {
+
+  pt.facilityName = p.facility.name;
+  pt.energySaved  = p.energySavedKWh;
+  pt.waterSaved   = p.waterSavedL;
+
+  var sh = p.shipment;
+
+  if (sh != null) {
+    pt.delivered = sh.delivered;
+  }
+  else {
+    pt.delivered = false;
+  }
+}
+
+rule RepairProcess2RepairTrace
+  transform p : Source!RepairProcess
+  to pt : Target!RepairTrace
+  extends CircularProcess2ProcessTrace {
+
+  pt.label = 'REPAIR @ ' + pt.facilityName;
+}
+
+rule RefurbishProcess2RefurbishTrace
+  transform p : Source!RefurbishProcess
+  to pt : Target!RefurbishTrace
+  extends CircularProcess2ProcessTrace {
+
+  pt.label = 'REFURBISH @ ' + pt.facilityName;
+}
+
+rule RecycleProcess2RecycleTrace
+  transform p : Source!RecycleProcess
+  to pt : Target!RecycleTrace
+  extends CircularProcess2ProcessTrace {
+
+    for (c in p.components) {
+    var ct : Target!ComponentTrace = new Target!ComponentTrace;
+    ct.componentId   = c.id;
+    ct.componentName = c.componentName;
+    ct.recycled      = c.recycled;
+    ct.stateLabel    = c.toStateLabel();
+    pt.components.add(ct);
+  }
+
+  var recycled     = p.components.select(c | c.recycled);
+  var nonRecycled  = p.components.select(c | not c.recycled);
+
+  pt.label = 'RECYCLE @ ' + pt.facilityName
+          + ' [' + recycled.size() + ' recycled, '
+          + nonRecycled.size() + ' nonRecycled]';
+}
+
+
+operation Source!Component toStateLabel() : String {
+  if (self.componentState == Source!ComponentState#READY) {
+    return 'State: ready';
+  }
+  else if (self.componentState == Source!ComponentState#ASSEMBLED) {
+    return 'State: assembled';
+  }
+  else {
+    return 'State: in circular process';
+  }
+}
+
+
+operation createParticipant(name : String, type : String) : Target!ParticipantReference {
+  var pr : Target!ParticipantReference = new Target!ParticipantReference;
+  pr.name = name;
+  pr.type = type;   
+  return pr;
+}
